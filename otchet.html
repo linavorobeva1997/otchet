@@ -148,7 +148,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       <input type="file" id="skladFile" accept=".xlsx,.xls,.csv" style="display:none" onchange="loadSkladFile(this)">
       <label style="font-size:12px;color:#6b7280">Экспортируйте «Материалы / обработанные» из Артикон и загрузите файл сюда — склад пересчитается.</label>
     </div>
-    <div id="skladStatus" style="font-size:12px;color:#6b7280;margin-bottom:10px">Склад показывается из данных «Артикон». Вставьте токен и нажмите «Обновить склад», чтобы подтянуть живые остатки дисков.</div>
+    <div id="skladStatus" style="font-size:12px;color:#6b7280;margin-bottom:10px">Остатки подтягиваются автоматически из «Артикон» при открытии страницы.</div>
     <div class="kpis" style="margin-bottom:12px">
       <div class="kpi"><div class="lbl">Дисков на складе (позиций)</div><div class="val" id="kpiSkladCount">—</div></div>
       <div class="kpi"><div class="lbl">Дисков в наличии (остаток)</div><div class="val" id="kpiSkladSum">—</div></div>
@@ -645,6 +645,49 @@ function renderSklad(){
   var s=document.getElementById("kpiSkladSum"); if(s) s.textContent=total+" шт";
 }
 
+// Прокси-вход в Артикон (тот же, что и в генераторе этикеток): живые остатки дисков.
+var ARTLINK_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys4NXoQNNM5WypdGVpPIncGruIPU8_xO2Hv8XIYAvNcfrz8KyqMA80RSDSExaLB_Cs/exec";
+
+// Автозагрузка остатков из Артикона: актуальный остаток = amount_available.
+// Кэшируем результат в sessionStorage, чтобы не дёргать прокси на каждом рендере.
+function loadSkladFromProxy(){
+  var skl=document.getElementById("skladStatus");
+  if(!ARTLINK_SCRIPT_URL) return;
+  var cached=null;
+  try{ cached=sessionStorage.getItem("skladProxyCache"); }catch(e){}
+  var now=Date.now();
+  if(cached){
+    try{
+      var o=JSON.parse(cached);
+      if(now-o.ts < 60*1000){ setSkladData(o.disks); return; } // свежий кэш (<1 мин)
+    }catch(e){}
+  }
+  var url=ARTLINK_SCRIPT_URL+(ARTLINK_SCRIPT_URL.indexOf("?")>=0?"&":"?")+"action=listDisks&t="+now;
+  fetch(url)
+    .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+    .then(function(data){
+      if(!data || !data.ok || !data.disks || !data.disks.length) return;
+      setSkladData(data.disks);
+      if(skl){ skl.textContent="Склад обновлён автоматически из «Артикон» ("+data.disks.length+" позиций)."; skl.style.color="#16a34a"; }
+    })
+    .catch(function(e){
+      if(skl){ skl.textContent="Не удалось обновить остатки из «Артикон». Показаны сохранённые данные."; skl.style.color="#ca8a04"; }
+    });
+}
+
+// Пересобрать SKLAD_DATA из живых остатков прокси.
+function setSkladData(disks){
+  var arr=disks.map(function(d){
+    var o=(d.ostatok==null)?0:Number(d.ostatok);
+    // Приход = остаток, Расход = 0: остаток = о прямо.
+    return {d:d.name, p:o, r:0};
+  });
+  arr.sort(function(a,b){ return (b.p-b.r)-(a.p-a.r); });
+  SKLAD_DATA=arr;
+  try{ sessionStorage.setItem("skladProxyCache", JSON.stringify({ts:Date.now(), disks:disks})); }catch(e){}
+  renderSklad();
+}
+
 // Загрузить выгрузку «Артикон» (.xlsx/.csv) и пересчитать склад:
 // остаток = приход − расход по дисковым материалам.
 function loadSkladFile(input){
@@ -831,6 +874,7 @@ function bootDashboard(){
   if(window.Chart){
     renderSklad();
     loadData();
+    loadSkladFromProxy();
     return;
   }
   setTimeout(bootDashboard, 50);
